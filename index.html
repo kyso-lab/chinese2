@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <title>AI 眼球追蹤訓練 - 專業版</title>
+    
+    <script src="https://webgazer.cs.brown.edu/webgazer.js" defer></script>
+
+    <style>
+        /* --- 基礎樣式 --- */
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background-color: black;
+            color: yellow;
+            font-family: 'PingFang HK', 'Microsoft JhengHei', sans-serif;
+            overflow: hidden;
+            touch-action: none;
+            -webkit-user-select: none;
+        }
+
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            display: none; /* 開始前隱藏 */
+        }
+
+        /* --- 攝影機預覽視窗 (人臉識別回饋) --- */
+        #camera-feed-container {
+            position: fixed;
+            top: 10px;
+            left: 10px;
+            width: 160px;
+            height: 120px;
+            border: 2px solid #333;
+            z-index: 100;
+            background: #000;
+            border-radius: 10px;
+            overflow: hidden;
+            opacity: 0.8;
+            pointer-events: none; /* 防止擋住操作 */
+        }
+        
+        /* WebGazer 會自動插入 video canvas，我們這裡只做容器定位 */
+
+        /* --- 注視點 (Gaze Dot - 紅點) --- */
+        #gaze-dot {
+            position: fixed;
+            width: 20px;
+            height: 20px;
+            background-color: red;
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 999;
+            pointer-events: none;
+            box-shadow: 0 0 10px red, 0 0 20px yellow;
+            transition: left 0.1s ease-out, top 0.1s ease-out; /* 平滑移動 */
+            display: none; /* 遊戲開始後顯示 */
+        }
+
+        /* --- 星星進度條 --- */
+        #star-container {
+            position: absolute;
+            top: 20px;
+            right: 20px; /* 改到右邊，避免擋住鏡頭 */
+            display: flex;
+            gap: 10px;
+            z-index: 5;
+            background: rgba(255, 255, 255, 0.1);
+            padding: 10px 20px;
+            border-radius: 20px;
+        }
+
+        .star {
+            font-size: 2rem;
+            color: #555;
+            transition: all 0.5s ease;
+        }
+
+        .star.active {
+            color: #FFD700;
+            transform: scale(1.3);
+            filter: drop-shadow(0 0 10px gold);
+        }
+
+        /* --- 遊戲物件 --- */
+        .object-wrapper {
+            position: absolute;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            /* 預設大小，會被 JS 覆寫 */
+            width: 300px; 
+            height: 300px;
+            left: 50%;
+            top: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 2;
+        }
+
+        /* 視覺圖案 */
+        .item-icon {
+            font-size: 10rem; 
+            user-select: none;
+            z-index: 3;
+            transition: transform 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        }
+
+        /* 成功動畫 */
+        @keyframes success-pop {
+            0% { transform: scale(1); }
+            40% { transform: scale(1.5) rotate(15deg); filter: drop-shadow(0 0 30px white); }
+            70% { transform: scale(1.1) rotate(-10deg); }
+            100% { transform: scale(1.2); }
+        }
+
+        .success-active .item-icon {
+            animation: success-pop 0.8s forwards;
+        }
+
+        /* --- 進度圓環 --- */
+        .progress-ring {
+            position: absolute;
+            z-index: 1;
+            pointer-events: none;
+            width: 100%;
+            height: 100%;
+        }
+
+        .progress-ring svg {
+            width: 100%;
+            height: 100%;
+            transform: rotate(-90deg);
+        }
+
+        .progress-ring circle {
+            fill: transparent;
+            stroke: rgba(255, 255, 255, 0.7);
+            stroke-width: 8;
+            stroke-linecap: round;
+        }
+
+        /* --- 特效 --- */
+        #flash-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: white;
+            opacity: 0;
+            pointer-events: none;
+            z-index: 5;
+        }
+
+        .flash-active {
+            animation: flash-anim 0.6s ease-out;
+        }
+
+        @keyframes flash-anim {
+            0% { opacity: 0.5; }
+            100% { opacity: 0; }
+        }
+
+        #confetti-container {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 8;
+        }
+
+        .confetti {
+            position: absolute;
+            width: 12px;
+            height: 25px;
+            opacity: 0.8;
+            top: -50px;
+            animation: fall linear forwards;
+        }
+
+        @keyframes fall {
+            to { transform: translateY(110vh) rotate(720deg); }
+        }
+
+        /* --- 設定頁面 (升級版) --- */
+        #start-screen {
+            position: absolute;
+            z-index: 10;
+            background: black;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            overflow-y: auto;
+            padding-top: 40px;
+        }
+
+        .settings-container {
+            width: 90%;
+            max-width: 700px;
+            background: rgba(255,255,255,0.1);
+            border-radius: 20px;
+            padding: 30px;
+            border: 1px solid #444;
+            margin-bottom: 30px;
+        }
+
+        .setting-row {
+            margin-bottom: 35px;
+            text-align: left;
+        }
+
+        .setting-label {
+            font-size: 1.4rem;
+            color: #ddd;
+            margin-bottom: 15px;
+            padding-left: 10px;
+            border-left: 5px solid #FFD700;
+            display: flex;
+            justify-content: space-between;
+        }
+
+        .value-display {
+            font-size: 1.2rem;
+            color: #FFD700;
+        }
+
+        /* 拉桿樣式 (Range Slider) */
+        input[type=range] {
+            -webkit-appearance: none;
+            width: 100%;
+            height: 15px;
+            border-radius: 10px;
+            background: #444;
+            outline: none;
+        }
+
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 35px;
+            height: 35px;
+            border-radius: 50%;
+            background: #FFD700;
+            cursor: pointer;
+            box-shadow: 0 0 10px rgba(255, 215, 0, 0.5);
+        }
+
+        /* 按鈕組 (速度) */
+        .btn-group {
+            display: flex;
+            gap: 10px;
+        }
+
+        .option-btn {
+            flex: 1;
+            padding: 15px 5px;
+            font-size: 1.2rem;
+            background: #333;
+            color: #aaa;
+            border: 2px solid #555;
+            border-radius: 12px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .option-btn.active {
+            background: #FFD700;
+            color: black;
+            border-color: white;
+            font-weight: bold;
+            transform: scale(1.05);
+        }
+
+        /* 初始校正按鈕 */
+        .main-start-btn {
+            padding: 20px 60px;
+            font-size: 2rem;
+            background: #00BFFF;
+            color: black;
+            border: none;
+            border-radius: 50px;
+            cursor: pointer;
+            font-weight: bold;
+            box-shadow: 0 8px 0 #007acc;
+            margin-bottom: 50px;
+        }
+        
+        .main-start-btn:disabled {
+            background: #555;
+            box-shadow: none;
+            cursor: not-allowed;
+            color: #888;
+        }
+
+        /* 下一個按鈕 */
+        #next-btn {
+            position: absolute;
+            bottom: 40px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: none;
+            z-index: 6;
+            background: #00FF7F;
+            padding: 20px 60px;
+            font-size: 2.2rem;
+            border: none;
+            border-radius: 50px;
+            font-weight: bold;
+            color: black;
+            box-shadow: 0 8px 0 #008f47;
+            cursor: pointer;
+        }
+        
+        #loading-msg {
+            color: #00FF7F;
+            margin-top: 10px;
+            font-size: 1.2rem;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="flash-overlay"></div>
+    <div id="confetti-container"></div>
+    <div id="star-container"></div>
+    
+    <div id="gaze-dot"></div>
+
+    <div id="camera-feed-container"></div>
+
+    <div id="start-screen">
+        <h1 style="font-size: 2.2rem; color: yellow; margin-bottom: 10px;">AI 眼球追蹤訓練 👁️</h1>
+        <div id="loading-msg">正在啟動鏡頭系統，請稍候...</div>
+        
+        <div class="settings-container">
+            
+            <div class="setting-row">
+                <div class="setting-label">1. 移動速度</div>
+                <div class="btn-group">
+                    <button class="option-btn" onclick="updateSpeed('slow', this)">慢</button>
+                    <button class="option-btn active" onclick="updateSpeed('medium', this)">中</button>
+                    <button class="option-btn" onclick="updateSpeed('fast', this)">快</button>
+                </div>
+            </div>
+
+            <div class="setting-row">
+                <div class="setting-label">
+                    2. 物件大小
+                    <span id="size-val" class="value-display">中</span>
+                </div>
+                <input type="range" min="5" max="15" value="10" step="1" oninput="updateSize(this.value)">
+                <div style="display:flex; justify-content:space-between; color:#777; font-size:0.9rem; margin-top:5px;">
+                    <span>小</span><span>大</span>
+                </div>
+            </div>
+
+            <div class="setting-row">
+                <div class="setting-label">
+                    3. 眼動準確度 (判定範圍)
+                    <span id="acc-val" class="value-display">標準</span>
+                </div>
+                <input type="range" min="100" max="600" value="300" step="50" oninput="updateAccuracy(this.value)">
+                <div style="display:flex; justify-content:space-between; color:#777; font-size:0.9rem; margin-top:5px;">
+                    <span>精準(難)</span><span>寬鬆(易)</span>
+                </div>
+                <div style="color:#aaa; font-size:0.9rem; margin-top:10px; line-height:1.4;">
+                    * 調整「紅點」需要多靠近動物才能觸發成功。
+                </div>
+            </div>
+
+        </div>
+
+        <button id="start-btn" class="main-start-btn" onclick="initGame()" disabled>等待鏡頭...</button>
+    </div>
+
+    <div id="game-container">
+        <div id="current-object" class="object-wrapper">
+            <div class="progress-ring">
+                <svg viewBox="0 0 100 100">
+                    <circle id="loading-circle" cx="50" cy="50" r="45"></circle>
+                </svg>
+            </div>
+            <div id="icon" class="item-icon"></div>
+        </div>
+        
+        <button id="next-btn" onclick="nextItem()">下一個 &#10132;</button>
+    </div>
+
+    <script>
+        // --- 遊戲參數 ---
+        const items = [
+            { name: '小鳥兒', icon: '🐦' },
+            { name: '小青蛙', icon: '🐸' },
+            { name: '小雨點', icon: '🌧️' },
+            { name: '小雞', icon: '🐥' },
+            { name: '太陽', icon: '☀️' }
+        ];
+
+        const praiseWords = ["好叻啊！", "眼神好專注！", "捕捉到了！", "真係聰明！", "太厲害了！"];
+        const colors = ['#ff0000', '#00ff00', '#0000ff', '#ffff00', '#ff00ff', '#00ffff', '#ffa500'];
+
+        // 設定值
+        let settings = {
+            speed: 2.8,
+            sizeRem: 10,
+            hitboxRadius: 150 // 像素 (由準確度拉桿控制)
+        };
+
+        const speedMap = { slow: 1.2, medium: 2.8, fast: 5.5 };
+
+        // 狀態變數
+        let currentIndex = 0;
+        let isGazing = false; // 是否「看著」目標
+        let gazeStartTime = 0;
+        const gazeDuration = 1000; // 需持續注視1秒
+        let isCompleted = false;
+
+        let posX, posY, velX, velY;
+        let objSizePx = 200; // 視覺物件像素大小
+
+        // 眼動數據
+        let currentGazeX = 0;
+        let currentGazeY = 0;
+        let webgazerReady = false;
+
+        // DOM
+        const startBtn = document.getElementById('start-btn');
+        const loadingMsg = document.getElementById('loading-msg');
+        const gazeDot = document.getElementById('gaze-dot');
+        const wrapper = document.getElementById('current-object');
+        const iconEl = document.getElementById('icon');
+        const circleEl = document.getElementById('loading-circle');
+        const nextBtn = document.getElementById('next-btn');
+        
+        // 進度圈設定
+        const circleTotalLength = 283;
+        circleEl.style.strokeDasharray = circleTotalLength;
+        circleEl.style.strokeDashoffset = circleTotalLength;
+
+        // --- 1. 設定功能 ---
+
+        function updateSpeed(val, btn) {
+            settings.speed = speedMap[val];
+            btn.parentElement.querySelectorAll('.option-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            speak(btn.innerText);
+        }
+
+        function updateSize(val) {
+            settings.sizeRem = parseInt(val);
+            let label = "中";
+            if(val < 8) label = "小";
+            if(val > 12) label = "大";
+            document.getElementById('size-val').innerText = `${label} (${val})`;
+        }
+
+        function updateAccuracy(val) {
+            // val 是半徑 (100 - 600)
+            // 值越小，需要越準 (半徑小)
+            // 這裡反直覺：UI上「寬鬆」應該對應「大數值(範圍大)」
+            settings.hitboxRadius = parseInt(val); 
+            
+            let label = "標準";
+            if(val < 200) label = "極高 (難)";
+            if(val > 400) label = "寬鬆 (易)";
+            document.getElementById('acc-val').innerText = label;
+        }
+
+        // --- 2. WebGazer 初始化 (關鍵) ---
+        
+        window.onload = function() {
+            // 檢查是否支援 WebGazer
+            if (window.webgazer) {
+                loadingMsg.innerText = "正在取得攝影機權限，請按「允許」...";
+                
+                webgazer.setGazeListener(function(data, timestamp) {
+                    if (data == null) return;
+                    
+                    // 平滑化坐標 (簡單濾波)
+                    currentGazeX = currentGazeX * 0.8 + data.x * 0.2;
+                    currentGazeY = currentGazeY * 0.8 + data.y * 0.2;
+                    
+                    // 更新紅點位置
+                    if(document.getElementById('start-screen').style.display === 'none') {
+                        gazeDot.style.display = 'block';
+                        gazeDot.style.left = currentGazeX + 'px';
+                        gazeDot.style.top = currentGazeY + 'px';
+                    }
+
+                }).begin().then(() => {
+                    webgazerReady = true;
+                    loadingMsg.innerText = "系統就緒！請確認左上角看到自己。";
+                    startBtn.innerText = "開始遊戲";
+                    startBtn.disabled = false;
+                    startBtn.style.background = "#FFD700";
+                    
+                    // 將 Video 移到我們自定義的框框
+                    const video = document.getElementById('webgazerVideoFeed');
+                    const faceOverlay = document.getElementById('webgazerFaceOverlay');
+                    const faceFeedback = document.getElementById('webgazerFaceFeedbackBox');
+                    const container = document.getElementById('camera-feed-container');
+                    
+                    if(video) {
+                        video.style.position = 'absolute';
+                        video.style.top = '0';
+                        video.style.left = '0';
+                        video.style.width = '100%';
+                        video.style.height = '100%';
+                        video.style.zIndex = '-1';
+                        container.appendChild(video);
+                    }
+                    // 隱藏預設的綠色人臉網格，只留影像，因為會擋住畫面
+                    if(faceOverlay) faceOverlay.style.display = 'none';
+                    if(faceFeedback) faceFeedback.style.border = '2px solid #00FF00'; // 加強人臉框
+                }).catch(e => {
+                    loadingMsg.innerText = "錯誤：無法開啟鏡頭。請確保使用 HTTPS 或 Safari。";
+                    console.error(e);
+                });
+            } else {
+                loadingMsg.innerText = "錯誤：瀏覽器不支援。";
+            }
+        };
+
+        function initGame() {
+            document.getElementById('start-screen').style.display = 'none';
+            document.getElementById('game-container').style.display = 'block';
+            
+            // 開啟預測點
+            webgazer.showPredictionPoints(false); // 我們自己畫紅點，關掉預設的
+            
+            speak("眼睛跟住小動物，紅點要碰到動物喔！");
+            initStars();
+            loadItem();
+            animate();
+        }
+
+        // --- 3. 遊戲邏輯 ---
+
+        function initStars() {
+            const container = document.getElementById('star-container');
+            container.innerHTML = '';
+            items.forEach((_, index) => {
+                const star = document.createElement('div');
+                star.className = 'star';
+                star.innerHTML = '★'; 
+                star.id = `star-${index}`;
+                container.appendChild(star);
+            });
+        }
+
+        function updateStars() {
+            for (let i = 0; i <= currentIndex; i++) {
+                const star = document.getElementById(`star-${i}`);
+                if (star) star.classList.add('active');
+            }
+        }
+
+        function loadItem() {
+            isCompleted = false;
+            nextBtn.style.display = 'none';
+            wrapper.classList.remove('success-active');
+            
+            const current = items[currentIndex];
+            iconEl.textContent = current.icon;
+            iconEl.style.fontSize = `${settings.sizeRem}rem`;
+            
+            // 估算物件實際像素 (大致)
+            objSizePx = settings.sizeRem * 16;
+            wrapper.style.width = objSizePx + 'px';
+            wrapper.style.height = objSizePx + 'px';
+
+            // 隨機位置
+            const maxX = window.innerWidth - objSizePx;
+            const maxY = window.innerHeight - objSizePx;
+            posX = Math.random() * maxX + objSizePx/2;
+            posY = Math.random() * maxY + objSizePx/2;
+            
+            // 速度方向
+            velX = (Math.random() > 0.5 ? 1 : -1) * (settings.speed + Math.random() * 0.5);
+            velY = (Math.random() > 0.5 ? 1 : -1) * (settings.speed + Math.random() * 0.5);
+
+            resetCircle();
+            speak(`去搵下 ${current.name}`);
+        }
+
+        function resetCircle() {
+            circleEl.style.strokeDashoffset = circleTotalLength;
+        }
+
+        function animate(timestamp) {
+            if (!isCompleted) {
+                // 移動物件
+                posX += velX;
+                posY += velY;
+                const r = objSizePx / 2;
+
+                if (posX + r > window.innerWidth || posX - r < 0) velX *= -1;
+                if (posY + r > window.innerHeight || posY - r < 0) velY *= -1;
+
+                // 邊界保護
+                if (posX < r) posX = r; if (posX > window.innerWidth - r) posX = window.innerWidth - r;
+                if (posY < r) posY = r; if (posY > window.innerHeight - r) posY = window.innerHeight - r;
+
+                wrapper.style.left = `${posX}px`;
+                wrapper.style.top = `${posY}px`;
+
+                // --- 碰撞檢測 (Gaze Logic) ---
+                // 計算「紅點 (注視點)」與「動物中心」的距離
+                const dist = Math.hypot(currentGazeX - posX, currentGazeY - posY);
+                
+                // 判斷距離是否在「準確度設定」的範圍內
+                // settings.hitboxRadius 越大，判定越寬鬆
+                if (dist < settings.hitboxRadius) {
+                    isGazing = true;
+                } else {
+                    isGazing = false;
+                }
+
+                // 計時邏輯
+                if (isGazing) {
+                    if (!gazeStartTime) gazeStartTime = timestamp;
+                    const elapsed = timestamp - gazeStartTime;
+                    const progress = Math.min(elapsed / gazeDuration, 1);
+                    circleEl.style.strokeDashoffset = circleTotalLength - (progress * circleTotalLength);
+                    
+                    // 視覺回饋：當注視時，進度條稍微發光
+                    circleEl.style.stroke = "#00FF7F"; 
+
+                    if (elapsed >= gazeDuration) {
+                        completeItem();
+                    }
+                } else {
+                    gazeStartTime = 0;
+                    resetCircle();
+                    circleEl.style.stroke = "rgba(255, 255, 255, 0.7)";
+                }
+            }
+            requestAnimationFrame(animate);
+        }
+
+        function completeItem() {
+            isCompleted = true;
+            document.getElementById('flash-overlay').classList.add('flash-active');
+            wrapper.classList.add('success-active');
+            updateStars();
+
+            const praise = praiseWords[Math.floor(Math.random() * praiseWords.length)];
+            speak(`${items[currentIndex].name}！${praise}`);
+            
+            if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
+
+            setTimeout(() => {
+                document.getElementById('flash-overlay').classList.remove('flash-active');
+                if (currentIndex < items.length - 1) {
+                    nextBtn.style.display = 'block';
+                } else {
+                    finalCelebration();
+                }
+            }, 800);
+        }
+
+        function finalCelebration() {
+            speak("哇！挑戰成功！你的眼睛好犀利啊！");
+            createConfetti();
+            setInterval(createConfetti, 1000);
+            setTimeout(() => location.reload(), 6000);
+        }
+
+        // 輔助功能
+        function createConfetti() {
+            const colors = ['#f00', '#0f0', '#00f', '#ff0', '#0ff'];
+            const container = document.getElementById('confetti-container');
+            for (let i = 0; i < 30; i++) {
+                const c = document.createElement('div');
+                c.className = 'confetti';
+                c.style.left = Math.random() * 100 + 'vw';
+                c.style.background = colors[Math.floor(Math.random() * colors.length)];
+                c.style.animationDuration = (Math.random() * 2 + 2) + 's';
+                container.appendChild(c);
+                setTimeout(() => c.remove(), 4000);
+            }
+        }
+
+        function nextItem() {
+            currentIndex++;
+            loadItem();
+        }
+
+        function speak(text) {
+            if ('speechSynthesis' in window) {
+                window.speechSynthesis.cancel();
+                const u = new SpeechSynthesisUtterance(text);
+                u.lang = 'zh-HK';
+                u.rate = 1.0;
+                window.speechSynthesis.speak(u);
+            }
+        }
+    </script>
+</body>
+</html>
